@@ -1,0 +1,279 @@
+import { useMemo, useState } from 'react';
+import AddIcon from '@mui/icons-material/Add';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
+import Paper from '@mui/material/Paper';
+import Stack from '@mui/material/Stack';
+import TextField from '@mui/material/TextField';
+import Tooltip from '@mui/material/Tooltip';
+import Typography from '@mui/material/Typography';
+import SearchIcon from '@mui/icons-material/Search';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import DataTable from '../components/DataTable.jsx';
+import ErrorAlert from '../components/ErrorAlert.jsx';
+import FeedbackSnackbar from '../components/FeedbackSnackbar.jsx';
+import PageHeader from '../components/PageHeader.jsx';
+import StatusChip from '../components/StatusChip.jsx';
+import { useAuth } from '../hooks/useAuth.js';
+import { useRequest } from '../hooks/useRequest.js';
+import { courseApi } from '../api/resources.js';
+import { getApiErrorMessage } from '../utils/api.js';
+import CourseFormDialog from './CourseFormDialog.jsx';
+
+const DEFAULT_QUERY = {
+  search: '',
+  page: 0,
+  size: 10,
+  sortBy: 'id',
+  direction: 'asc'
+};
+
+export default function CoursesPage() {
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole('ADMIN');
+
+  const [query, setQuery] = useState(DEFAULT_QUERY);
+  const [searchInput, setSearchInput] = useState('');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingCourse, setEditingCourse] = useState(null);
+  const [formError, setFormError] = useState('');
+  const [formLoading, setFormLoading] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [feedback, setFeedback] = useState({ open: false, message: '', severity: 'success' });
+
+  const { data, loading, error, reload } = useRequest(
+    () => courseApi.list(query),
+    [query.search, query.page, query.size, query.sortBy, query.direction]
+  );
+
+  const rows = data?.content || [];
+  const total = data?.totalElements || 0;
+
+  const columns = useMemo(
+    () => [
+      { id: 'code', label: 'Code' },
+      { id: 'name', label: 'Name' },
+      {
+        id: 'durationYears',
+        label: 'Duration',
+        render: (row) => (row.durationYears ? `${row.durationYears} year${row.durationYears === 1 ? '' : 's'}` : '—')
+      },
+      {
+        id: 'status',
+        label: 'Status',
+        render: (row) => <StatusChip value={row.status} />
+      }
+    ],
+    []
+  );
+
+  function handleSearchSubmit(event) {
+    event.preventDefault();
+    setQuery((prev) => ({ ...prev, page: 0, search: searchInput.trim() }));
+  }
+
+  function handleSearchChange(event) {
+    const value = event.target.value;
+    setSearchInput(value);
+    if (value === '') {
+      setQuery((prev) => ({ ...prev, page: 0, search: '' }));
+    }
+  }
+
+  function openCreate() {
+    setEditingCourse(null);
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function openEdit(course) {
+    setEditingCourse(course);
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function closeForm() {
+    if (formLoading) return;
+    setFormOpen(false);
+    setEditingCourse(null);
+    setFormError('');
+  }
+
+  async function handleSave(payload) {
+    setFormLoading(true);
+    setFormError('');
+    try {
+      if (editingCourse?.id) {
+        await courseApi.update(editingCourse.id, payload);
+      } else {
+        await courseApi.create(payload);
+      }
+      const message = editingCourse?.id ? 'Course updated.' : 'Course created.';
+      setFormOpen(false);
+      setEditingCourse(null);
+      await reload();
+      setFeedback({ open: true, message, severity: 'success' });
+    } catch (requestError) {
+      setFormError(getApiErrorMessage(requestError, 'Unable to save course.'));
+    } finally {
+      setFormLoading(false);
+    }
+  }
+
+  function openDelete(course) {
+    setDeleteTarget(course);
+    setDeleteError('');
+  }
+
+  function closeDelete() {
+    if (deleteLoading) return;
+    setDeleteTarget(null);
+    setDeleteError('');
+  }
+
+  async function handleDelete() {
+    if (!deleteTarget?.id) return;
+    setDeleteLoading(true);
+    setDeleteError('');
+    try {
+      await courseApi.remove(deleteTarget.id);
+      setDeleteTarget(null);
+      // If last item on a later page was deleted, step back a page.
+      const isLastOnPage = rows.length === 1 && query.page > 0;
+      if (isLastOnPage) {
+        setQuery((prev) => ({ ...prev, page: prev.page - 1 }));
+      } else {
+        await reload();
+      }
+      setFeedback({ open: true, message: 'Course deleted.', severity: 'success' });
+    } catch (requestError) {
+      setDeleteError(getApiErrorMessage(requestError, 'Unable to delete course.'));
+    } finally {
+      setDeleteLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Courses"
+        subtitle="Manage the academic course catalog."
+        actions={
+          isAdmin ? (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
+              Add course
+            </Button>
+          ) : null
+        }
+      />
+
+      <Paper sx={{ p: 2.5 }}>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={2}
+          justifyContent="space-between"
+          alignItems={{ xs: 'stretch', sm: 'center' }}
+          sx={{ mb: 2 }}
+        >
+          <Box component="form" onSubmit={handleSearchSubmit} sx={{ width: { xs: '100%', sm: 360 } }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="Search by code or name"
+              value={searchInput}
+              onChange={handleSearchChange}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                )
+              }}
+            />
+          </Box>
+          <Typography variant="body2" color="text.secondary">
+            {total} total
+          </Typography>
+        </Stack>
+
+        <ErrorAlert message={error} onRetry={() => reload()} />
+
+        <DataTable
+          columns={columns}
+          rows={rows}
+          loading={loading}
+          emptyMessage="No courses found."
+          page={query.page}
+          total={total}
+          rowsPerPage={query.size}
+          onPageChange={(_event, newPage) => setQuery((prev) => ({ ...prev, page: newPage }))}
+          onRowsPerPageChange={(event) =>
+            setQuery((prev) => ({
+              ...prev,
+              page: 0,
+              size: Number(event.target.value)
+            }))
+          }
+          actions={
+            isAdmin
+              ? (row) => (
+                  <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                    <Tooltip title="Edit">
+                      <IconButton size="small" aria-label="Edit course" onClick={() => openEdit(row)}>
+                        <EditOutlinedIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Delete">
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label="Delete course"
+                        onClick={() => openDelete(row)}
+                      >
+                        <DeleteOutlineIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  </Stack>
+                )
+              : undefined
+          }
+        />
+      </Paper>
+
+      {isAdmin && (
+        <CourseFormDialog
+          open={formOpen}
+          course={editingCourse}
+          loading={formLoading}
+          error={formError}
+          onClose={closeForm}
+          onSubmit={handleSave}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete course"
+        message={
+          deleteTarget
+            ? `Delete "${deleteTarget.name}" (${deleteTarget.code})? This action cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete"
+        loading={deleteLoading}
+        error={deleteError}
+        onCancel={closeDelete}
+        onConfirm={handleDelete}
+      />
+      <FeedbackSnackbar open={feedback.open} message={feedback.message} severity={feedback.severity} onClose={() => setFeedback((c) => ({ ...c, open: false }))} />
+    </>
+  );
+}
